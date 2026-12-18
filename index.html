@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#071a1f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Trap Watch</title>
+<style>
+:root{--bg:#071a1f;--panel:#0d262d;--line:#1d4650;--ink:#e4f4f1;--dim:#8fb5b0;--beam:#3ff2b4;--trap:#ff4d5e;--warn:#ffc53d}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow-x:clip;
+ padding:env(safe-area-inset-top,0) max(16px,env(safe-area-inset-right,0)) env(safe-area-inset-bottom,0) max(16px,env(safe-area-inset-left,0))}
+main{max-width:560px;margin:0 auto;padding-block:12px 32px;display:flex;flex-direction:column;gap:14px}
+header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+h1{font-size:22px;margin:0;letter-spacing:.01em}
+#gps{font-size:13px;color:var(--dim);text-align:right}
+#scopeWrap{position:relative;aspect-ratio:1;width:100%;max-width:520px;margin:0 auto}
+canvas{width:100%;height:100%;display:block}
+#readout{position:absolute;left:0;right:0;bottom:6%;text-align:center;pointer-events:none}
+#speed{font-size:40px;font-weight:800;line-height:1}
+#speed small{font-size:15px;font-weight:500;color:var(--dim)}
+#alert{display:none;border-radius:14px;padding:14px 16px;background:var(--trap);color:#fff;font-weight:800;font-size:22px;text-align:center}
+body.alarm #alert{display:block;animation:pulse .8s ease-in-out infinite alternate}
+@keyframes pulse{to{background:#b3172a}}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+button,select{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:12px;min-height:48px;padding:0 16px;cursor:pointer}
+button:focus-visible,select:focus-visible{outline:3px solid var(--beam);outline-offset:2px}
+#mark{flex:1 1 100%;min-height:72px;font-size:22px;font-weight:800;background:var(--trap);border-color:var(--trap);color:#fff}
+#drive{flex:1;font-weight:700;background:var(--beam);border-color:var(--beam);color:#04231a}
+#drive.on{background:var(--panel);color:var(--beam)}
+section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+h2{font-size:16px;margin:0 0 8px}
+label{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;color:var(--dim)}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
+li:first-child{border-top:0}
+li span{flex:1}
+li small{color:var(--dim);display:block}
+li button{min-height:40px;padding:0 12px;font-size:14px}
+.note{font-size:13px;color:var(--dim);margin:6px 0 0}
+#toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0));transform:translateX(-50%);background:var(--beam);color:#04231a;font-weight:700;padding:10px 18px;border-radius:999px;opacity:0;transition:opacity .25s;pointer-events:none}
+#toast.show{opacity:1}
+@media(prefers-reduced-motion:reduce){body.alarm #alert{animation:none}}
+</style>
+</head>
+<body>
+<main>
+ <header><h1>Trap Watch</h1><div id="gps">GPS off</div></header>
+ <div id="alert">SPEED TRAP AHEAD</div>
+ <div id="scopeWrap"><canvas id="scope"></canvas><div id="readout"><div id="speed">--<small> mph</small></div></div></div>
+ <div class="row">
+  <button id="mark">Mark trap here</button>
+  <button id="drive">Start driving</button>
+  <button id="demo">Demo drive</button>
+ </div>
+ <section>
+  <h2>Settings</h2>
+  <label for="radius">Warn me at<select id="radius"><option value="0.25">¼ mile</option><option value="0.5" selected>½ mile</option><option value="1">1 mile</option></select></label>
+  <label for="range">Scope range<select id="range"><option value="1">1 mile</option><option value="2" selected>2 miles</option><option value="5">5 miles</option></select></label>
+  <label for="voice">Voice alerts<select id="voice"><option value="1" selected>On</option><option value="0">Off</option></select></label>
+ </section>
+ <section>
+  <h2>Saved traps <span id="count"></span></h2>
+  <ul id="list"></ul>
+  <div class="row" style="margin-top:10px">
+   <button id="export">Export</button>
+   <label for="importFile" style="padding:0"><span class="btn" style="display:inline-flex;align-items:center;min-height:48px;padding:0 16px;border:1px solid var(--line);border-radius:12px;color:var(--ink);cursor:pointer">Import</span></label>
+   <input id="importFile" type="file" accept="application/json" hidden>
+  </div>
+  <p class="note">Export makes a file you can send to family. They import it, and their phone warns them at the same spots.</p>
+ </section>
+ <p class="note">Uses your phone's GPS to warn you at spots you or others saved. It does not detect radar. Have a passenger tap the buttons, or mount the phone and set it up before you drive.</p>
+</main>
+<div id="toast"></div>
+<script>
+{
+const $=id=>document.getElementById(id);
+const KEY='trapwatch.v1';
+let traps=[];try{traps=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(traps))}catch(e){}};
+const R=3958.8, rad=d=>d*Math.PI/180;
+const dist=(a,b)=>{const dl=rad(b.lat-a.lat),dn=rad(b.lon-a.lon);const h=Math.sin(dl/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))};
+const bearing=(a,b)=>{const y=Math.sin(rad(b.lon-a.lon))*Math.cos(rad(b.lat));const x=Math.cos(rad(a.lat))*Math.sin(rad(b.lat))-Math.sin(rad(a.lat))*Math.cos(rad(b.lat))*Math.cos(rad(b.lon-a.lon));return(Math.atan2(y,x)*180/Math.PI+360)%360};
+const fmt=m=>m<0.1?Math.round(m*5280)+' ft':m.toFixed(m<10?1:0)+' mi';
+
+let pos=null, heading=null, speed=null, watchId=null, demoTimer=null, wake=null;
+const alerted=new Set();
+
+function toast(t){const el=$('toast');el.textContent=t;el.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>el.classList.remove('show'),2200)}
+let ac=null;
+function beep(){try{ac=ac||new AudioContext();[0,.25,.5].forEach(d=>{const o=ac.createOscillator(),g=ac.createGain();o.frequency.value=1150;o.connect(g);g.connect(ac.destination);g.gain.setValueAtTime(.25,ac.currentTime+d);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d+.2);o.start(ac.currentTime+d);o.stop(ac.currentTime+d+.22)})}catch(e){}}
+function say(t){if($('voice').value!=='1'||!('speechSynthesis' in window))return;try{speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(t))}catch(e){}}
+
+function onFix(p){
+ const prev=pos;
+ pos={lat:p.lat,lon:p.lon};
+ if(p.heading!=null&&!isNaN(p.heading)&&(p.speed??0)>1)heading=p.heading;
+ else if(prev&&dist(prev,pos)>0.005)heading=bearing(prev,pos);
+ speed=p.speed!=null?p.speed*2.23694:speed;
+ $('speed').firstChild.nodeValue=speed!=null?Math.round(speed):'--';
+ $('gps').textContent=p.acc!=null?'GPS ±'+Math.round(p.acc*3.281)+' ft':'GPS on';
+ check();renderList();
+}
+function check(){
+ if(!pos)return;
+ const warn=+$('radius').value;let hit=null;
+ for(const t of traps){
+  const d=dist(pos,t);
+  if(d>warn*1.6){alerted.delete(t.id);continue}
+  const ahead=heading==null||Math.abs(((bearing(pos,t)-heading+540)%360)-180)<50;
+  if(d<=warn&&ahead&&(!hit||d<hit.d))hit={t,d};
+ }
+ document.body.classList.toggle('alarm',!!hit);
+ if(hit){
+  $('alert').textContent='SPEED TRAP AHEAD · '+fmt(hit.d);
+  if(!alerted.has(hit.t.id)){alerted.add(hit.t.id);beep();navigator.vibrate?.([300,150,300]);say('Speed trap ahead, '+fmt(hit.d).replace('mi','miles').replace('ft','feet'))}
+ }
+}
+
+function startGPS(){
+ if(!('geolocation' in navigator)){toast('No GPS on this device');return}
+ watchId=navigator.geolocation.watchPosition(
+  g=>onFix({lat:g.coords.latitude,lon:g.coords.longitude,heading:g.coords.heading,speed:g.coords.speed,acc:g.coords.accuracy}),
+  e=>{$('gps').textContent='GPS blocked';toast(e.code===1?'Allow location for this site':'GPS error: '+e.message);stopAll()},
+  {enableHighAccuracy:true,maximumAge:1000,timeout:15000});
+ navigator.wakeLock?.request('screen').then(w=>wake=w).catch(()=>{});
+}
+function stopAll(){
+ if(watchId!=null)navigator.geolocation.clearWatch(watchId);watchId=null;
+ clearInterval(demoTimer);demoTimer=null;
+ wake?.release?.();wake=null;
+ $('drive').classList.remove('on');$('drive').textContent='Start driving';$('demo').textContent='Demo drive';
+ document.body.classList.remove('alarm');
+}
+$('drive').onclick=()=>{
+ if(watchId!=null||demoTimer){stopAll();return}
+ ac=ac||new (window.AudioContext||function(){})();
+ startGPS();$('drive').classList.add('on');$('drive').textContent='Stop';
+};
+$('mark').onclick=()=>{
+ if(!pos){
+  if(!('geolocation' in navigator)){toast('No GPS fix yet');return}
+  navigator.geolocation.getCurrentPosition(g=>{onFix({lat:g.coords.latitude,lon:g.coords.longitude,heading:g.coords.heading,speed:g.coords.speed,acc:g.coords.accuracy});addTrap()},()=>toast('No GPS fix yet'),{enableHighAccuracy:true,timeout:10000});
+  return;
+ }
+ addTrap();
+};
+function addTrap(){
+ const now=new Date();
+ traps.push({id:Date.now().toString(36),lat:+pos.lat.toFixed(6),lon:+pos.lon.toFixed(6),dir:heading!=null?Math.round(heading):null,at:now.toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})});
+ save();renderList();toast('Trap saved');navigator.vibrate?.(80);
+}
+
+// Demo: drive north at 65 mph past three traps placed on the route
+$('demo').onclick=()=>{
+ if(demoTimer||watchId!=null){stopAll();return}
+ const start={lat:38.85,lon:-77.30};
+ const mpd=69.0; // miles per degree latitude
+ if(!traps.some(t=>t.demo)){
+  [[0.9,0.0004],[2.4,-0.0003],[3.8,0.0002]].forEach(([mi,dl],i)=>traps.push({id:'demo'+i,demo:true,lat:start.lat+mi/mpd,lon:start.lon+dl,dir:0,at:'Demo spot'}));
+  save();
+ }
+ let mi=0;ac=ac||new (window.AudioContext||function(){})();
+ demoTimer=setInterval(()=>{mi+=65/3600*4;onFix({lat:start.lat+mi/mpd,lon:start.lon+Math.sin(mi*2)*0.0002,heading:0,speed:65/2.23694,acc:10});if(mi>4.6)stopAll()},250);
+ $('demo').textContent='Stop demo';
+};
+
+function renderList(){
+ const ul=$('list');ul.textContent='';
+ $('count').textContent=traps.length?'('+traps.length+')':'';
+ if(!traps.length){const li=document.createElement('li');li.innerHTML='<span><small>None yet. Tap “Mark trap here” when you pass one.</small></span>';ul.append(li);return}
+ const rows=traps.map(t=>({t,d:pos?dist(pos,t):null})).sort((a,b)=>(a.d??0)-(b.d??0));
+ for(const {t,d} of rows){
+  const li=document.createElement('li'),s=document.createElement('span'),sm=document.createElement('small'),b=document.createElement('button');
+  s.textContent=d!=null?fmt(d)+' away':t.lat.toFixed(4)+', '+t.lon.toFixed(4);
+  sm.textContent=t.at+(t.dir!=null?' · heading '+t.dir+'°':'');s.append(sm);
+  b.textContent='Delete';b.onclick=()=>{traps=traps.filter(x=>x.id!==t.id);save();renderList()};
+  li.append(s,b);ul.append(li);
+ }
+}
+$('export').onclick=()=>{
+ const blob=new Blob([JSON.stringify(traps.filter(t=>!t.demo),null,1)],{type:'application/json'});
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='trapwatch-spots.json';a.click();
+};
+$('importFile').onchange=async e=>{
+ try{const arr=JSON.parse(await e.target.files[0].text());let n=0;
+  for(const t of arr){if(typeof t.lat==='number'&&typeof t.lon==='number'&&!traps.some(x=>dist(x,t)<0.02)){traps.push({id:(t.id||Math.random().toString(36).slice(2))+'',lat:t.lat,lon:t.lon,dir:typeof t.dir==='number'?t.dir:null,at:String(t.at||'Imported').slice(0,40)});n++}}
+  save();renderList();toast(n+' spots added');
+ }catch(err){toast('Could not read that file')}
+ e.target.value='';
+};
+$('radius').onchange=check;
+
+// Radar scope
+const cv=$('scope'),cx=cv.getContext('2d');let ang=0,last=performance.now();
+const blips=new Map();
+function draw(now){
+ const dpr=devicePixelRatio||1,w=cv.clientWidth;
+ if(cv.width!==Math.round(w*dpr)){cv.width=cv.height=Math.round(w*dpr)}
+ const S=cv.width,c=S/2,r=S/2-4*dpr;
+ const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
+ const dt=now-last;last=now;
+ const prevAng=ang;ang=(ang+(reduce?0:dt*0.0024))%(Math.PI*2);
+ cx.clearRect(0,0,S,S);
+ const g=cx.createRadialGradient(c,c,0,c,c,r);g.addColorStop(0,'#0f3a3a');g.addColorStop(1,'#061416');
+ cx.fillStyle=g;cx.beginPath();cx.arc(c,c,r,0,7);cx.fill();
+ cx.strokeStyle='rgba(63,242,180,.22)';cx.lineWidth=1*dpr;
+ for(let i=1;i<=4;i++){cx.beginPath();cx.arc(c,c,r*i/4,0,7);cx.stroke()}
+ cx.beginPath();cx.moveTo(c-r,c);cx.lineTo(c+r,c);cx.moveTo(c,c-r);cx.lineTo(c,c+r);cx.stroke();
+ const range=+$('range').value,warn=+$('radius').value;
+ // warn ring
+ cx.strokeStyle='rgba(255,197,61,.55)';cx.setLineDash([6*dpr,6*dpr]);cx.beginPath();cx.arc(c,c,r*Math.min(warn/range,1),0,7);cx.stroke();cx.setLineDash([]);
+ // range labels
+ cx.fillStyle='rgba(143,181,176,.9)';cx.font=(11*dpr)+'px system-ui';cx.textAlign='left';
+ cx.fillText(range+' mi',c+4*dpr,c-r+14*dpr);cx.fillText((range/2)+' mi',c+4*dpr,c-r/2+14*dpr);
+ // sweep (the "waves")
+ if(!reduce){
+  for(let i=0;i<40;i++){const a0=ang-i*0.02;cx.fillStyle='rgba(63,242,180,'+(0.28*(1-i/40))+')';cx.beginPath();cx.moveTo(c,c);cx.arc(c,c,r,a0-0.021-Math.PI/2,a0-Math.PI/2);cx.closePath();cx.fill()}
+  cx.strokeStyle='rgba(63,242,180,.95)';cx.lineWidth=2*dpr;cx.beginPath();cx.moveTo(c,c);cx.lineTo(c+r*Math.sin(ang),c-r*Math.cos(ang));cx.stroke();
+ }
+ // traps
+ const up=heading||0;
+ if(pos)for(const t of traps){
+  const d=dist(pos,t);if(d>range)continue;
+  const b=rad((bearing(pos,t)-up+360)%360);
+  const crossed=reduce||(prevAng<=ang?(b>prevAng&&b<=ang):(b>prevAng||b<=ang));
+  if(crossed)blips.set(t.id,now);
+  const age=(now-(blips.get(t.id)??now-4000))/2600,alpha=Math.max(.25,1-age);
+  const x=c+r*(d/range)*Math.sin(b),y=c-r*(d/range)*Math.cos(b);
+  cx.fillStyle='rgba(255,77,94,'+alpha+')';cx.beginPath();cx.arc(x,y,7*dpr,0,7);cx.fill();
+  cx.strokeStyle='rgba(255,77,94,'+alpha*.5+')';cx.lineWidth=2*dpr;cx.beginPath();cx.arc(x,y,(7+age*10)*dpr,0,7);cx.stroke();
+ }
+ // you
+ cx.fillStyle='#e4f4f1';cx.beginPath();cx.moveTo(c,c-11*dpr);cx.lineTo(c+8*dpr,c+8*dpr);cx.lineTo(c,c+4*dpr);cx.lineTo(c-8*dpr,c+8*dpr);cx.closePath();cx.fill();
+ cx.fillStyle='rgba(143,181,176,.9)';cx.textAlign='center';cx.fillText(heading!=null?'heading up':'north up',c,c-r+30*dpr);
+ requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+renderList();
+}
+</script>
+</body>
+</html>
