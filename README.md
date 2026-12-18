@@ -212,7 +212,130 @@ The app gives a warning for the nearest trap that agrees with these conditions.
 | Gray "T" icon | Old icon in cache | Delete the home screen icon. Reload the page in Safari. Add it again. |
 | Saved locations are gone | Safari website data was deleted | Import your last export file |
 
-## 10. Possible future changes
+## 10. Architecture
+
+### 10.1 System view
+
+Trap Watch is a static, client-only web app. All logic runs in the phone browser. There is no back end, no database server and no account.
+
+```mermaid
+flowchart LR
+  subgraph GH["GitHub"]
+    R["Repo rbriehl/trapwatch<br/>branch main"] -->|push triggers| A["pages-build-deployment<br/>(GitHub Actions)"]
+    A --> P["GitHub Pages<br/>HTTPS static host"]
+  end
+  subgraph Phone["Phone (Safari / Chrome)"]
+    UI["index.html<br/>UI + logic"]
+    LS[("localStorage<br/>trapwatch.v1")]
+    GPS["Geolocation API"]
+    OUT["Web Audio · Speech · Vibrate · Wake Lock"]
+  end
+  P -->|HTTPS download| UI
+  GPS -->|position, speed, heading| UI
+  UI <-->|save / load traps| LS
+  UI --> OUT
+  UI -->|Export JSON file| F["trapwatch-spots.json"]
+  F -->|text / email| Other["Other phone<br/>Import"]
+```
+
+### 10.2 Runtime modules (inside `index.html`)
+
+| Module | Function |
+|---|---|
+| Storage | Loads and saves the trap list in `localStorage`. All access is in `try/catch`. |
+| Geo math | `dist()` (haversine) and `bearing()`. |
+| Location input | `startGPS()` for real GPS. The demo timer for a simulated drive. Both send data to `onFix()`. |
+| Fix handler `onFix()` | Updates position, heading and speed. Calls `check()` and `renderList()`. |
+| Warning engine `check()` | Finds the nearest trap that is ahead and in range. Starts the alerts one time for each pass. |
+| Alerts | `beep()`, `say()`, `navigator.vibrate`, the red banner. |
+| Radar renderer `draw()` | Draws the scope, the sweep and the trap dots on a canvas, 60 times each second. |
+| List and file I/O | Shows the saved traps. Export and import of JSON files. |
+
+### 10.3 Data flow for one GPS update
+
+```mermaid
+sequenceDiagram
+  participant G as GPS
+  participant F as onFix()
+  participant C as check()
+  participant A as Alerts
+  participant D as draw() loop
+  G->>F: lat, lon, speed, heading
+  F->>F: update pos, heading, mph
+  F->>C: evaluate traps
+  C->>C: distance ≤ warn AND bearing within 50° AND not alerted
+  alt trap found
+    C->>A: banner + 3 beeps + voice
+  end
+  D-->>F: reads pos and heading on next frame
+```
+
+### 10.4 Design decisions
+
+| Decision | Reason | Trade-off |
+|---|---|---|
+| One HTML file, no framework | Easy to host, read and change. No build step. | Less structure if the app becomes large. |
+| Static hosting (GitHub Pages) | Free. Gives HTTPS, which GPS needs. | No server, so no live sharing. |
+| `localStorage` for data | Private. Works offline. | Data stays on one phone. Can be deleted with browser data. |
+| File export/import for sharing | No server and no accounts. | Sharing is manual and not live. |
+| Web app, not native app | No App Store and no developer account. | No background operation on iPhone. |
+
+---
+
+## 11. Tool stack
+
+### 11.1 Runtime (what the app uses)
+
+| Item | Use |
+|---|---|
+| HTML5, CSS3, JavaScript (ES2020) | All app code. No libraries. |
+| Canvas 2D API | Radar screen |
+| Geolocation API | Position, speed, heading |
+| Web Audio API | Beeps |
+| Web Speech API | Spoken warnings |
+| Screen Wake Lock API | Keeps the screen on |
+| Vibration API | Vibration (Android only) |
+| Web Storage (`localStorage`) | Saved trap locations |
+| Web App Manifest, `apple-touch-icon` | Home screen install and icon |
+
+### 11.2 Build, test and deployment
+
+| Tool | Use |
+|---|---|
+| Claude (Anthropic), Opus 5.5, in the Claude app | Requirements discussion, design, code, test, README. Voice and chat. |
+| Playwright with headless Chromium | Automated test of the demo drive (alert triggers, no script errors) and screenshots |
+| Python with Pillow | Resizes the generated icon to 180, 192 and 512 px |
+| Git | Version control |
+| GitHub | Code repository |
+| GitHub Pages and GitHub Actions (`pages-build-deployment`) | HTTPS hosting and automatic deployment from `main` |
+
+### 11.3 Test record
+
+| Test | Method | Result |
+|---|---|---|
+| Demo drive past 3 traps at 65 mph | Playwright, 400 × 900 viewport | Warning given at each trap. No JavaScript errors. |
+| Layout at phone width | Screenshot review | No horizontal scroll. Controls 48 px or more. |
+| Pages deployment | GitHub Actions run status | `completed / success` |
+| Home screen install | iPhone, Safari | Icon and full-screen mode correct |
+| Real GPS drive | Not done yet | Open item |
+
+---
+
+## 12. Attribution and AI use
+
+This app was designed and coded with **Claude (Anthropic)** in the Claude app, with Russ Riehl as product owner and reviewer. Russ set the requirements, made the decisions (crowd-sourced GPS alerts instead of radar detection, GitHub Pages hosting) and did the iPhone installation test.
+
+| Item | Made by |
+|---|---|
+| Requirements and decisions | Russ Riehl |
+| `index.html`, icons, `manifest.json` | Claude, reviewed by Russ |
+| Automated test | Claude |
+| README | Claude, reviewed by Russ |
+| Device test on iPhone | Russ Riehl |
+
+---
+
+## 13. Possible future changes
 
 - A shared server (for example, Supabase or Firebase) so that all users see new locations immediately.
 - Locations that expire after a set time.
